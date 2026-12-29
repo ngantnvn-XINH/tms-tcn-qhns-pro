@@ -484,6 +484,81 @@ class TestTmsTcnQhnsPro(unittest.TestCase):
             self.assertTrue(has_sum_formula)
             wb.close()
 
+    def test_tool_kx_style_2_sided_per_subitem_sheets(self) -> None:
+        """
+        Kiểm chứng xuất tách từng Tiểu mục thành từng sheet riêng ('1001', '1052', '1701')
+        đúng 17 cột A..Q chia 2 vế song song (Phát sinh | Đã nộp | Lũy kế) và đúng bảng màu của TOOL-KX_TCN gốc.
+        """
+        txs = [
+            # 1001: TK & C2 cùng tháng 05/2024 -> PHẢI ghép chung trên cùng 1 dòng (Row 3)!
+            TmsTransaction(1, cqt="7901", tieu_muc="1001", mo_ta="TK tháng/quý/năm", giao_dich="TK", ky_thue="2404", ky_year=2024, so_tien=50_000_000, han_nop=datetime.date(2024, 5, 20), ngay_ht=datetime.date(2024, 5, 24), ht_year=2024),
+            TmsTransaction(2, cqt="7901", tieu_muc="1001", mo_ta="Giấy nộp tiền", giao_dich="C2", ky_thue="2404", ky_year=2024, so_tien=-50_000_000, han_nop=datetime.date(2024, 5, 20), ngay_ht=datetime.date(2024, 5, 20), ht_year=2024),
+            # 1001: TK bổ sung tháng 05/2024 nhưng hạch toán sang tháng 07/2024 -> HT cham = 'x'
+            TmsTransaction(3, cqt="7901", tieu_muc="1001", mo_ta="TK tháng/quý/năm", giao_dich="TK", ky_thue="2404", ky_year=2024, so_tien=10_000_000, han_nop=datetime.date(2024, 5, 20), ngay_ht=datetime.date(2024, 7, 10), ht_year=2024),
+            # 1001: C2 nộp tháng 06/2024 nhưng hạch toán sang 07/2024 -> vế phải đứng riêng + HT cham phải = 'x'
+            TmsTransaction(4, cqt="7901", tieu_muc="1001", mo_ta="Giấy nộp tiền", giao_dich="C2", ky_thue="2404", ky_year=2024, so_tien=-10_000_000, han_nop=datetime.date(2024, 6, 30), ngay_ht=datetime.date(2024, 7, 2), ht_year=2024),
+            # 1052: C5 (Lệnh hoàn KBT dương +100tr) phải đặt ở vế Trái (So phat sinh), C2 (-100tr) ở vế Phải
+            TmsTransaction(5, cqt="7901", tieu_muc="1052", mo_ta="Giấy nộp tiền", giao_dich="C2", ky_thue="2411", ky_year=2024, so_tien=-100_000_000, han_nop=datetime.date(2024, 1, 30), ngay_ht=datetime.date(2024, 1, 30), ht_year=2024),
+            TmsTransaction(6, cqt="7901", tieu_muc="1052", mo_ta="Lệnh hoàn KBT thu NS", giao_dich="C5", ky_thue="2411", ky_year=2024, so_tien=100_000_000, han_nop=datetime.date(2024, 12, 16), ngay_ht=datetime.date(2024, 12, 17), ht_year=2024),
+            # 1701: KH âm (-5tr) vẫn nằm ở vế Trái (So phat sinh âm)
+            TmsTransaction(7, cqt="7901", tieu_muc="1701", mo_ta="ĐC tăng số khấu trừ", giao_dich="KH", ky_thue="24Q1", ky_year=2024, so_tien=-5_000_000, han_nop=datetime.date(2024, 5, 2), ngay_ht=datetime.date(2024, 6, 5), ht_year=2024),
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            out_path = os.path.join(td, "kx_style.xlsx")
+            res = export_full_workbook(
+                output_path=out_path,
+                cleaned_txs=txs,
+                include_tms_split_by_tm=True,
+                tms_split_mode="han_nop",
+                include_raw_tq=False,
+                mst_override="0100000001",
+            )
+            self.assertEqual(res["sheets"], ["1001", "1052", "1701"])
+
+            wb = openpyxl.load_workbook(out_path, data_only=False)
+            ws1 = wb["1001"]
+            # Kiểm tra dòng 1 MST và tiêu đề 17 cột A2:Q2 chuẩn TOOL-KX_TCN
+            self.assertEqual(ws1["A1"].value, "MST:")
+            self.assertEqual(ws1["B1"].value, "0100000001")
+            self.assertEqual(ws1["C2"].value, "Mo ta")
+            self.assertEqual(ws1["F2"].value, "So phat sinh")
+            self.assertEqual(ws1["L2"].value, "So da nop")
+            self.assertEqual(ws1["P2"].value, "Luy ke")
+            self.assertEqual(ws1["C2"].fill.fgColor.rgb[-6:], "FFFF00")
+            self.assertEqual(ws1["J2"].fill.fgColor.rgb[-6:], "00FFFF")
+            self.assertEqual(ws1["P2"].fill.fgColor.rgb[-6:], "FF8080")
+
+            # Dòng 3: TK & C2 cùng tháng 05/2024 ghép chung trên 1 dòng; HT cùng tháng 05/2024 -> I3 trống!
+            self.assertEqual(ws1["D3"].value, "TK")
+            self.assertEqual(ws1["F3"].value, 50_000_000)
+            self.assertIsNone(ws1["I3"].value)
+            self.assertEqual(ws1["K3"].value, "C2")
+            self.assertEqual(ws1["L3"].value, 50_000_000)
+            self.assertEqual(ws1["P3"].value, "=F3-L3")
+
+            # Dòng 4: TK bổ sung HT tháng 07/2024 (> 05/2024) -> I4 == 'x'
+            self.assertEqual(ws1["I4"].value, "x")
+            self.assertEqual(ws1["P4"].value, "=P3+F4-L4")
+
+            # Dòng 5: C2 nộp 30/06 HT 02/07 -> O5 == 'x'
+            self.assertEqual(ws1["K5"].value, "C2")
+            self.assertEqual(ws1["O5"].value, "x")
+
+            # Sheet 1052: C2 ở vế Phải (Row 3), C5 dương ở vế Trái (Row 4)
+            ws2 = wb["1052"]
+            self.assertEqual(ws2["K3"].value, "C2")
+            self.assertEqual(ws2["L3"].value, 100_000_000)
+            self.assertEqual(ws2["D4"].value, "C5")
+            self.assertEqual(ws2["F4"].value, 100_000_000)
+
+            # Sheet 1701: KH âm ở vế Trái (So phat sinh = -5tr) + HT chậm 'x'
+            ws3 = wb["1701"]
+            self.assertEqual(ws3["D3"].value, "KH")
+            self.assertEqual(ws3["F3"].value, -5_000_000)
+            self.assertEqual(ws3["I3"].value, "x")
+            wb.close()
+
 
 if __name__ == "__main__":
     unittest.main()

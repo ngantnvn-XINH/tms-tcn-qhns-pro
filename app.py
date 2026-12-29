@@ -676,18 +676,22 @@ class TmsTcnQhnsApp:
         if not out_path:
             return
         try:
-            export_full_workbook(
+            res = export_full_workbook(
                 output_path=out_path,
                 parsed_tq=self.parsed_tms,
                 cleaned_txs=self.cleaned_tms_txs,
                 tcn_result=self.tms_tcn_result,
-                include_tms_ngay_ht=(mode == "ngay_ht"),
-                include_tms_han_nop=(mode == "han_nop"),
+                include_tms_split_by_tm=True,
+                tms_split_mode=mode,
                 include_tcn=(mode == "han_nop"),
                 include_qhns=False,
                 include_raw_tq=False,
             )
-            messagebox.showinfo("Thành công", f"Đã kết xuất thành công:\n{out_path}")
+            messagebox.showinfo(
+                "Thành công",
+                f"Đã kết xuất tách theo từng Tiểu mục (chuẩn mẫu gốc TOOL-KX_TCN):\n{out_path}\n\n"
+                f"Các sheet ({len(res['sheets'])}): {', '.join(res['sheets'])}",
+            )
         except Exception as exc:
             self._on_error(f"Lỗi xuất file Excel:\n{exc}")
 
@@ -990,8 +994,8 @@ class TmsTcnQhnsApp:
                 parsed_ntnn=self.parsed_ntnn,
                 cleaned_txs=self.cleaned_tms_txs,
                 tcn_result=self.tms_tcn_result,
-                include_tms_ngay_ht=True,
-                include_tms_han_nop=True,
+                include_tms_split_by_tm=True,
+                tms_split_mode="han_nop",
                 include_tcn=True,
                 include_qhns=True,
                 include_period_payment=True,

@@ -14,8 +14,9 @@ Bộ xuất file Excel (.xlsx) chuẩn nghiệp vụ với CÔNG THỨC EXCEL S�
 
 from __future__ import annotations
 
+from collections import defaultdict
 import datetime
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -38,6 +39,16 @@ FILL_SUBHDR = PatternFill("solid", fgColor="EDF2F8")
 FILL_TOTAL = PatternFill("solid", fgColor="F2F2F2")
 FILL_WARN = PatternFill("solid", fgColor="FCE4D6")
 FILL_OK = PatternFill("solid", fgColor="E2EFDA")
+
+# Bảng màu chuẩn nguyên bản phần mềm gốc TOOL-KX_TCN (rất dễ nhìn)
+FILL_KX_MST = PatternFill("solid", fgColor="CCFFFF")       # A1:B1 xanh băng
+FILL_KX_GRAY = PatternFill("solid", fgColor="C0C0C0")      # A2, B2, Q2 xám bạc
+FILL_KX_LEFT_HDR = PatternFill("solid", fgColor="FFFF00")  # C2:I2 vàng (Phát sinh)
+FILL_KX_RIGHT_HDR = PatternFill("solid", fgColor="00FFFF") # J2:O2 xanh ngọc (Đã nộp)
+FILL_KX_LUYKE_HDR = PatternFill("solid", fgColor="FF8080") # P2 đỏ hồng (Lũy kế)
+FILL_KX_PASTEL = PatternFill("solid", fgColor="CCFFCC")    # Xanh lá pastel nhấn H, I(x), J, K, N, O(x), P
+
+NUM_FMT_HIDE_ZERO = '#,##0;-#,##0;""'
 
 FONT_TITLE = Font(name="Times New Roman", size=13, bold=True, color="1F4E78")
 FONT_SUBTITLE = Font(name="Times New Roman", size=10, italic=True, color="333333")
@@ -237,6 +248,284 @@ def write_tms_extract_sheet(
         ws.column_dimensions[get_column_letter(ci)].width = w
     ws.freeze_panes = "A3"
     return ws
+
+
+def _is_ht_cham_month(ref_date: Optional[datetime.date], ngay_ht: Optional[datetime.date]) -> bool:
+    """
+    Quy tắc đánh dấu 'HT cham = x' đúng nguyên bản TOOL-KX_TCN:
+    Hạch toán sang tháng sau so với tháng của Hạn nộp (vế trái) hoặc Ngày nộp (vế phải).
+    """
+    if not ref_date or not ngay_ht:
+        return False
+    return (ngay_ht.year, ngay_ht.month) > (ref_date.year, ref_date.month)
+
+
+def write_tool_kx_style_sheets(
+    wb: openpyxl.Workbook,
+    transactions: Sequence[TmsTransaction],
+    mode: str = "han_nop",  # "han_nop" (mẫu chuẩn TOOL-KX_TCN) hoặc "ngay_ht"
+    mst: str = "",
+    c2_is_negative: bool = True,
+) -> List[str]:
+    """
+    Xuất tách từng Tiểu mục ra từng sheet riêng ('1001', '1052', '1701', '2862', '4254', '4917', '4931'...)
+    với đúng bố cục 17 cột A..Q chia 2 vế song song (Trái = Phát sinh | Phải = Đã nộp | P = Lũy kế)
+    và đúng bảng màu trực quan nguyên bản của phần mềm gốc TOOL-KX_TCN, nâng cấp công thức Excel sống cho Lũy kế.
+    """
+    # Gom giao dịch theo từng Tiểu mục
+    by_tm: Dict[str, List[TmsTransaction]] = defaultdict(list)
+    for tx in transactions:
+        if tx.tieu_muc:
+            by_tm[tx.tieu_muc].append(tx)
+
+    created_sheets: List[str] = []
+    headers = [
+        "STT",
+        "Tieu muc",
+        "Mo ta",
+        "Ky hieu",
+        "Ky thue",
+        "So phat sinh",
+        "Han nop",
+        "Ngay HT",
+        "HT cham",
+        "Mo ta",
+        "Ky hieu",
+        "So da nop",
+        "Ngay nop",
+        "Ngay HT",
+        "HT cham",
+        "Luy ke",
+        "Ghi chu",
+    ]
+    col_widths = {
+        1: 6, 2: 10,
+        3: 22, 4: 9, 5: 10, 6: 16, 7: 12, 8: 12, 9: 9,
+        10: 18, 11: 9, 12: 16, 13: 12, 14: 12, 15: 9,
+        16: 16, 17: 16,
+    }
+
+    for tm in sorted(by_tm.keys()):
+        sname = tm[:31]
+        if sname in wb.sheetnames:
+            del wb[sname]
+        ws = wb.create_sheet(sname)
+        created_sheets.append(sname)
+
+        # Dòng 1: MST (nền xanh băng #CCFFFF tại A1:B1)
+        ws["A1"] = "MST:"
+        ws["B1"] = mst
+        for ci in (1, 2):
+            c = ws.cell(1, ci)
+            c.font = FONT_BOLD
+            c.fill = FILL_KX_MST
+            c.alignment = ALIGN_C if ci == 1 else ALIGN_L
+            c.border = BORDER_ALL
+        ws.row_dimensions[1].height = 20
+
+        # Dòng 2: Tiêu đề 17 cột A..Q đúng màu nguyên bản TOOL-KX_TCN
+        for ci, h in enumerate(headers, start=1):
+            c = ws.cell(2, ci, h)
+            c.font = FONT_HDR
+            c.alignment = ALIGN_C
+            c.border = BORDER_ALL
+            if ci in (1, 2, 17):
+                c.fill = FILL_KX_GRAY
+            elif 3 <= ci <= 9:
+                c.fill = FILL_KX_LEFT_HDR
+            elif 10 <= ci <= 15:
+                c.fill = FILL_KX_RIGHT_HDR
+            elif ci == 16:
+                c.fill = FILL_KX_LUYKE_HDR
+        ws.row_dimensions[2].height = 24
+
+        # Phân loại từng dòng của tiểu mục về vế Trái (Phát sinh) hay vế Phải (Đã nộp)
+        # Quy tắc khớp 100% file gốc:
+        # - Chứng từ nộp tiền (C1/C2/C3/C8/GNT/CT/NT) có dấu giảm nợ (âm trên TMS) -> Vế Phải (hiển thị dương ở So da nop).
+        # - C5 / C2 dương (hoàn nộp thừa hoặc chứng từ dương tăng nợ) -> Vế Trái (So phat sinh dương).
+        # - Giao dịch tờ khai / QĐ (TK, TQ, TH, QT, KH, QM, PT, QH, QP, NC, BS...) -> Vế Trái (giữ nguyên dấu âm/dương).
+        # - Riêng DP mang dấu âm (giảm phải nộp sau CĐ trên LPMB) -> Vế Phải giống file gốc.
+        events: List[Dict[str, Any]] = []
+        for tx in by_tm[tm]:
+            val = float(tx.so_tien)
+            nc = (tx.no_co or "").upper()
+            if nc in ("C", "N") and not c2_is_negative and val >= 0:
+                signed_ledger = val if nc == "N" else -val
+            elif tx.giao_dich in PAYMENT_GD_CODES and not c2_is_negative and val > 0:
+                signed_ledger = -val
+            else:
+                signed_ledger = val
+
+            is_right_side = (
+                (tx.giao_dich in PAYMENT_GD_CODES and signed_ledger < 0)
+                or (tx.giao_dich == "DP" and signed_ledger < 0)
+            )
+            eff_date = (
+                (tx.ngay_ht or tx.han_nop or datetime.date(1900, 1, 1))
+                if mode == "ngay_ht"
+                else (tx.han_nop or tx.ngay_ht or datetime.date(1900, 1, 1))
+            )
+            events.append({
+                "side": "R" if is_right_side else "L",
+                "sort_date": eff_date,
+                "han_or_nop": tx.han_nop or tx.ngay_ht,
+                "ngay_ht": tx.ngay_ht or tx.han_nop,
+                "amount": abs(signed_ledger) if is_right_side else signed_ledger,
+                "tx": tx,
+            })
+
+        # Sắp xếp thời gian: cùng ngày ưu tiên vế Trái (Phát sinh) trước vế Phải (Đã nộp) để ghép cặp tự nhiên
+        events.sort(
+            key=lambda e: (
+                e["sort_date"],
+                0 if e["side"] == "L" else 1,
+                e["tx"].ky_thue or "",
+                e["ngay_ht"] or datetime.date(1900, 1, 1),
+                e["tx"].row_index,
+            )
+        )
+
+        # Ghép cặp song song Trái + Phải trên cùng 1 dòng chuẩn nguyên bản TOOL-KX_TCN:
+        # Khi gặp dòng vế Phải (Đã nộp), tìm trong cụm các dòng vế Trái liền trước chưa có vế Phải
+        # thuộc cùng (Năm, Tháng) (hoặc cùng kỳ thuế trong 45 ngày):
+        #   - Ưu tiên 1: Khớp đúng số tiền (VD TK gốc 50tr khớp ngay với C2 50tr, không ghép nhầm vào dòng TK bổ sung!)
+        #   - Ưu tiên 2: Dòng vế Trái đầu tiên chưa hạch toán chậm trong cùng tháng
+        #   - Ưu tiên 3: Dòng vế Trái liền kề gần nhất trong cùng tháng
+        paired_rows: List[Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]] = []
+        for ev in events:
+            if ev["side"] == "R" and paired_rows:
+                d_r = ev["sort_date"]
+                cand_indices: List[int] = []
+                # Quét ngược các dòng vế Trái thuộc cùng tháng / kỳ liền kề ngay phía trên
+                for back_i in range(len(paired_rows) - 1, -1, -1):
+                    p_l, p_r = paired_rows[back_i]
+                    if p_l is None:
+                        break
+                    d_l = p_l["sort_date"]
+                    if not (d_l.year == d_r.year and d_l.month == d_r.month):
+                        break
+                    if p_r is None:
+                        cand_indices.append(back_i)
+
+                if cand_indices:
+                    cand_indices.reverse()  # Từ trên xuống dưới (dòng gốc trước dòng bổ sung)
+                    chosen_idx = next(
+                        (i for i in cand_indices if round(paired_rows[i][0]["amount"]) == round(ev["amount"])),
+                        None,
+                    )
+                    if chosen_idx is None:
+                        chosen_idx = next(
+                            (
+                                i
+                                for i in cand_indices
+                                if not _is_ht_cham_month(paired_rows[i][0]["han_or_nop"], paired_rows[i][0]["ngay_ht"])
+                            ),
+                            cand_indices[-1],
+                        )
+                    paired_rows[chosen_idx] = (paired_rows[chosen_idx][0], ev)
+                    continue
+
+            if ev["side"] == "L":
+                paired_rows.append((ev, None))
+            else:
+                paired_rows.append((None, ev))
+
+        # Ghi dữ liệu từng dòng từ dòng 3 trở đi
+        cur_r = 3
+        for idx, (ev_l, ev_r) in enumerate(paired_rows, start=1):
+            ws.cell(cur_r, 1, idx).alignment = ALIGN_C
+            ws.cell(cur_r, 2, tm).alignment = ALIGN_C
+            ws.cell(cur_r, 2).number_format = "@"
+
+            if ev_l is not None:
+                tx_l: TmsTransaction = ev_l["tx"]
+                ws.cell(cur_r, 3, tx_l.mo_ta).alignment = ALIGN_L
+                ws.cell(cur_r, 4, tx_l.giao_dich).alignment = ALIGN_C
+                ws.cell(cur_r, 5, tx_l.ky_thue).alignment = ALIGN_C
+                ws.cell(cur_r, 5).number_format = "@"
+                ws.cell(cur_r, 6, round(ev_l["amount"])).number_format = NUM_FMT
+                ws.cell(cur_r, 6).alignment = ALIGN_R
+
+                c_g = ws.cell(cur_r, 7, ev_l["han_or_nop"])
+                c_g.alignment = ALIGN_C
+                if ev_l["han_or_nop"]:
+                    c_g.number_format = DATE_FMT
+
+                c_h = ws.cell(cur_r, 8, ev_l["ngay_ht"])
+                c_h.alignment = ALIGN_C
+                c_h.fill = FILL_KX_PASTEL
+                if ev_l["ngay_ht"]:
+                    c_h.number_format = DATE_FMT
+
+                if _is_ht_cham_month(ev_l["han_or_nop"], ev_l["ngay_ht"]):
+                    c_i = ws.cell(cur_r, 9, "x")
+                    c_i.alignment = ALIGN_C
+                    c_i.fill = FILL_KX_PASTEL
+
+            if ev_r is not None:
+                tx_r: TmsTransaction = ev_r["tx"]
+                c_j = ws.cell(cur_r, 10, tx_r.mo_ta)
+                c_j.alignment = ALIGN_L
+                c_j.fill = FILL_KX_PASTEL
+
+                c_k = ws.cell(cur_r, 11, tx_r.giao_dich)
+                c_k.alignment = ALIGN_C
+                c_k.fill = FILL_KX_PASTEL
+
+                ws.cell(cur_r, 12, round(ev_r["amount"])).number_format = NUM_FMT
+                ws.cell(cur_r, 12).alignment = ALIGN_R
+
+                c_m = ws.cell(cur_r, 13, ev_r["han_or_nop"])
+                c_m.alignment = ALIGN_C
+                if ev_r["han_or_nop"]:
+                    c_m.number_format = DATE_FMT
+
+                c_n = ws.cell(cur_r, 14, ev_r["ngay_ht"])
+                c_n.alignment = ALIGN_C
+                c_n.fill = FILL_KX_PASTEL
+                if ev_r["ngay_ht"]:
+                    c_n.number_format = DATE_FMT
+
+                if _is_ht_cham_month(ev_r["han_or_nop"], ev_r["ngay_ht"]):
+                    c_o = ws.cell(cur_r, 15, "x")
+                    c_o.alignment = ALIGN_C
+                    c_o.fill = FILL_KX_PASTEL
+
+            # Cột P: Lũy kế dùng công thức Excel sống, ẩn số 0 giống file gốc để nhìn cực thoáng
+            c_p = ws.cell(cur_r, 16, f"=F{cur_r}-L{cur_r}" if cur_r == 3 else f"=P{cur_r - 1}+F{cur_r}-L{cur_r}")
+            c_p.alignment = ALIGN_R
+            c_p.number_format = NUM_FMT_HIDE_ZERO
+            c_p.fill = FILL_KX_PASTEL
+
+            for ci in range(1, 18):
+                cell = ws.cell(cur_r, ci)
+                cell.font = FONT_REG
+                cell.border = BORDER_ALL
+
+            cur_r += 1
+
+        # Dòng Tổng cộng cuối mỗi sheet Tiểu mục
+        if cur_r > 3:
+            last_data_r = cur_r - 1
+            ws.cell(cur_r, 1, "TỔNG CỘNG").alignment = ALIGN_C
+            ws.merge_cells(start_row=cur_r, start_column=1, end_row=cur_r, end_column=5)
+            ws.cell(cur_r, 6, f"=SUM(F3:F{last_data_r})")
+            ws.cell(cur_r, 12, f"=SUM(L3:L{last_data_r})")
+            ws.cell(cur_r, 16, f"=F{cur_r}-L{cur_r}")
+            for ci in range(1, 18):
+                c = ws.cell(cur_r, ci)
+                c.font = FONT_BOLD
+                c.border = BORDER_ALL
+                c.fill = FILL_TOTAL
+                if ci in (6, 12, 16):
+                    c.alignment = ALIGN_R
+                    c.number_format = NUM_FMT
+
+        for ci, w in col_widths.items():
+            ws.column_dimensions[get_column_letter(ci)].width = w
+        ws.freeze_panes = "A3"
+
+    return created_sheets
 
 
 def write_tcn_sheets(
@@ -529,6 +818,8 @@ def export_full_workbook(
     tcn_result: Optional[TcnCalculationResult] = None,
     include_tms_ngay_ht: bool = False,
     include_tms_han_nop: bool = False,
+    include_tms_split_by_tm: bool = False,
+    tms_split_mode: str = "han_nop",
     include_tcn: bool = False,
     include_qhns: bool = False,
     include_period_payment: bool = False,
@@ -585,6 +876,15 @@ def export_full_workbook(
 
     if include_tcn and tcn_result is not None:
         write_tcn_sheets(wb, tcn_result, mst=mst, ten_nnt=ten_nnt)
+
+    if include_tms_split_by_tm and cleaned_txs is not None:
+        write_tool_kx_style_sheets(
+            wb,
+            cleaned_txs,
+            mode=tms_split_mode,
+            mst=mst,
+            c2_is_negative=c2_neg,
+        )
 
     if include_tms_ngay_ht and cleaned_txs is not None:
         write_tms_extract_sheet(

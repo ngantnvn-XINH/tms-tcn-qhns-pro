@@ -8,9 +8,9 @@
 - Đọc đa định dạng file Sổ Tổng Quan xuất từ TMS: `.xlsx`, `.xls` (BIFF 97-2003), XML SpreadsheetML, HTML đổi đuôi `.xls`, CSV/TSV.
 - Tự động lọc theo **Mã Cơ quan thuế**, **Tiểu mục**, và khoảng **Hạn nộp**.
 - Tự động làm sạch dữ liệu TMS: loại bỏ bút toán bù trừ nội bộ (`BT`, `HB`), loại bỏ cặp hủy chứng từ (`HC` theo `sochungtubutru`), phát hiện và đánh dấu **Hạch toán chậm (`HT chậm`)**.
-- 2 chế độ kết xuất Excel y hệt bản gốc:
-  1. **Kết xuất theo Ngày hạch toán** (`DANH_SACH_TK_CT` — 17 cột kèm công thức lũy kế động).
-  2. **Kết xuất theo Hạn nộp & Bảng tính TCN** (`Theo_HanNop_NgayNop` + `Bang_tinh_TCN` + `TongHop_TCN_TheoTM` + `KiemTra_TamNop_80_TNDN`).
+- 2 chế độ kết xuất Excel **đúng nguyên bản mẫu 2 vế song song của phần mềm gốc `TOOL-KX_TCN` — tách mỗi Tiểu mục thành 1 sheet riêng (`1001`, `1052`, `1701`, `2862`, `4254`, `4917`, `4931`...) với đúng 17 cột `A..Q` (Trái: Phát sinh nền vàng | Phải: Đã nộp nền xanh ngọc | Cột `P`: Lũy kế công thức sống ẩn số 0 để nhìn cực thoáng):**
+  1. **Kết xuất theo Ngày hạch toán** (mỗi Tiểu mục 1 sheet riêng sắp theo Ngày HT).
+  2. **Kết xuất theo Hạn nộp & Bảng tính TCN** (mỗi Tiểu mục 1 sheet riêng sắp theo Hạn nộp & Ngày nộp tiền + kèm `Bang_tinh_TCN`, `TongHop_TCN_TheoTM`, `KiemTra_TamNop_80_TNDN`).
 
 ### 2. Tab 2 — Tính Tiền Chậm Nộp theo Bảng kê Excel
 - Hỗ trợ nạp file Excel bảng kê nghĩa vụ & chứng từ nộp tiền (cả kiểu 1 cột số tiền và 2 cột `Số phát sinh` / `Số tiền đã nộp`), kèm nút **Tạo file mẫu Bảng kê (`.xlsx`)**.
