@@ -25,6 +25,7 @@ import unittest
 import openpyxl
 
 from excel_exporter import create_bang_ke_template, export_full_workbook
+from period_payment_tracker import build_period_payment_report
 from qhns_module import build_qhns_sheets_in_workbook
 from tcn_engine import TcnConfig, calculate_tcn, split_interest_segments
 from tms_parser import (
@@ -403,6 +404,85 @@ class TestTmsTcnQhnsPro(unittest.TestCase):
         tab1_net_total = round(sum(t.so_tien for t in cleaned_tab1))
         tab3_tq_total = sum(r["du_tq"] for r in info_multi["reconcile_summary"])
         self.assertEqual(tab1_net_total, tab3_tq_total)
+
+    def test_period_payment_tracker_all_statuses_and_excel(self) -> None:
+        """
+        Kiểm chứng bảng theo dõi Kỳ hạch toán <-> Số đã nộp theo từng sắc thuế & kỳ phát sinh:
+          - Đã nộp đủ (Đúng hạn)
+          - Đã nộp đủ (Chậm X ngày) gồm cả kỳ 12/2023 nộp vào tháng 01/2024 (cross-year!)
+          - Nộp thiếu (Còn nợ)
+          - Chưa nộp tiền
+          - Nộp thừa
+          - Có nộp - Thiếu TK trên TQ
+          - Công thức Excel động trên sheet TheoDoi_NopTheoKy
+        """
+        txs = [
+            # 1) 01/2023 GTGT: nộp đúng hạn
+            TmsTransaction(1, cqt="7901", tieu_muc="1701", giao_dich="TK", ky_thue="2301", ky_year=2023, so_tien=50_000_000, han_nop=datetime.date(2023, 2, 20), ngay_ht=datetime.date(2023, 2, 18), ht_year=2023),
+            TmsTransaction(2, cqt="7901", tieu_muc="1701", giao_dich="C2", ky_thue="2301", ky_year=2023, so_tien=-50_000_000, han_nop=datetime.date(2023, 2, 20), ngay_ht=datetime.date(2023, 2, 19), ht_year=2023),
+            # 2) 12/2023 GTGT: nộp đủ vào tháng 01/2024 (trễ 5 ngày so với hạn 22/01/2024 -> nộp 27/01/2024)
+            TmsTransaction(3, cqt="7901", tieu_muc="1701", giao_dich="TK", ky_thue="2312", ky_year=2023, so_tien=80_000_000, han_nop=datetime.date(2024, 1, 22), ngay_ht=datetime.date(2024, 1, 18), ht_year=2024),
+            TmsTransaction(4, cqt="7901", tieu_muc="1701", giao_dich="C2", ky_thue="2312", ky_year=2023, so_tien=-30_000_000, han_nop=datetime.date(2024, 1, 22), ngay_ht=datetime.date(2024, 1, 20), ht_year=2024),
+            TmsTransaction(5, cqt="7901", tieu_muc="1701", giao_dich="C2", ky_thue="2312", ky_year=2023, so_tien=-50_000_000, han_nop=datetime.date(2024, 1, 22), ngay_ht=datetime.date(2024, 1, 27), ht_year=2024),
+            # 3) 02/2023 GTGT: nộp thiếu (còn nợ 20tr)
+            TmsTransaction(6, cqt="7901", tieu_muc="1701", giao_dich="TK", ky_thue="2302", ky_year=2023, so_tien=60_000_000, han_nop=datetime.date(2023, 3, 20), ngay_ht=datetime.date(2023, 3, 18), ht_year=2023),
+            TmsTransaction(7, cqt="7901", tieu_muc="1701", giao_dich="C2", ky_thue="2302", ky_year=2023, so_tien=-40_000_000, han_nop=datetime.date(2023, 3, 20), ngay_ht=datetime.date(2023, 3, 19), ht_year=2023),
+            # 4) 03/2023 GTGT: chưa nộp tiền
+            TmsTransaction(8, cqt="7901", tieu_muc="1701", giao_dich="TK", ky_thue="2303", ky_year=2023, so_tien=25_000_000, han_nop=datetime.date(2023, 4, 20), ngay_ht=datetime.date(2023, 4, 18), ht_year=2023),
+            # 5) 04/2023 TNCN: nộp thừa 5tr
+            TmsTransaction(9, cqt="7901", tieu_muc="1001", giao_dich="TK", ky_thue="2304", ky_year=2023, so_tien=15_000_000, han_nop=datetime.date(2023, 5, 20), ngay_ht=datetime.date(2023, 5, 18), ht_year=2023),
+            TmsTransaction(10, cqt="7901", tieu_muc="1001", giao_dich="C2", ky_thue="2304", ky_year=2023, so_tien=-20_000_000, han_nop=datetime.date(2023, 5, 20), ngay_ht=datetime.date(2023, 5, 19), ht_year=2023),
+            # 6) 05/2023 TNCN: chỉ có chứng từ nộp, thiếu tờ khai trên TQ
+            TmsTransaction(11, cqt="7901", tieu_muc="1001", giao_dich="C2", ky_thue="2305", ky_year=2023, so_tien=-10_000_000, han_nop=datetime.date(2023, 6, 20), ngay_ht=datetime.date(2023, 6, 19), ht_year=2023),
+            # BT nội bộ phải bị bỏ qua
+            TmsTransaction(12, cqt="7901", tieu_muc="1701", giao_dich="BT", ky_thue="2303", ky_year=2023, so_tien=-25_000_000, han_nop=datetime.date(2023, 4, 20), ngay_ht=datetime.date(2023, 4, 20), ht_year=2023),
+        ]
+
+        # Lọc riêng năm 2023 -> kỳ 12/2023 vẫn phải ghép đủ 2 chứng từ nộp vào 01/2024!
+        report = build_period_payment_report(txs, target_cqt="7901", year_from=2023, year_to=2023)
+        by_key = {(r.tieu_muc, r.ky_phat_sinh): r for r in report.rows}
+
+        self.assertEqual(by_key[("1701", "01/2023")].trang_thai, "Đã nộp đủ (Đúng hạn)")
+        self.assertEqual(by_key[("1701", "01/2023")].ky_ht_nop_tien, "02/2023")
+
+        r_1223 = by_key[("1701", "12/2023")]
+        self.assertEqual(r_1223.so_da_nop, 80_000_000)
+        self.assertEqual(r_1223.con_phai_nop, 0)
+        self.assertEqual(r_1223.ky_ht_nop_tien, "01/2024")
+        self.assertEqual(r_1223.trang_thai, "Đã nộp đủ (Chậm 5 ngày)")
+        self.assertIn("2024", r_1223.ghi_chu)
+
+        self.assertEqual(by_key[("1701", "02/2023")].trang_thai, "Nộp thiếu (Còn nợ)")
+        self.assertEqual(by_key[("1701", "02/2023")].con_phai_nop, 20_000_000)
+
+        self.assertEqual(by_key[("1701", "03/2023")].trang_thai, "Chưa nộp tiền")
+        self.assertEqual(by_key[("1001", "04/2023")].trang_thai, "Nộp thừa")
+        self.assertEqual(by_key[("1001", "05/2023")].trang_thai, "Có nộp - Thiếu TK trên TQ")
+
+        # Kiểm tra xuất Excel sheet TheoDoi_NopTheoKy với công thức động
+        with tempfile.TemporaryDirectory() as td:
+            out_path = os.path.join(td, "theo_doi_nop.xlsx")
+            res = export_full_workbook(
+                output_path=out_path,
+                include_period_payment=True,
+                include_raw_tq=False,
+                period_payment_report=report,
+                mst_override="0100000001",
+            )
+            self.assertIn("TheoDoi_NopTheoKy", res["sheets"])
+            wb = openpyxl.load_workbook(out_path, data_only=False)
+            ws = wb["TheoDoi_NopTheoKy"]
+            has_diff_formula = any(
+                isinstance(ws.cell(rr, 12).value, str) and ws.cell(rr, 12).value.startswith("=H")
+                for rr in range(4, ws.max_row + 1)
+            )
+            has_sum_formula = any(
+                isinstance(ws.cell(rr, 8).value, str) and ws.cell(rr, 8).value.startswith("=SUM(")
+                for rr in range(4, ws.max_row + 1)
+            )
+            self.assertTrue(has_diff_formula)
+            self.assertTrue(has_sum_formula)
+            wb.close()
 
 
 if __name__ == "__main__":

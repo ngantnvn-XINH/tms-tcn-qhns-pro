@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 import openpyxl
 
 from excel_exporter import create_bang_ke_template, export_full_workbook
+from period_payment_tracker import PeriodPaymentReport, build_period_payment_report
 from qhns_module import build_qhns_sheets_in_workbook
 from tcn_engine import TcnCalculationResult, TcnConfig, calculate_tcn
 from tms_parser import (
@@ -80,6 +81,7 @@ class TmsTcnQhnsApp:
 
         self.parsed_ntnn: Optional[ParsedTmsWorkbook] = None
         self.qhns_last_info: Optional[Dict[str, Any]] = None
+        self.period_payment_report: Optional[PeriodPaymentReport] = None
 
         self._setup_style()
         self._build_ui()
@@ -137,14 +139,17 @@ class TmsTcnQhnsApp:
         self.tab_tms = ttk.Frame(self.notebook, padding=10)
         self.tab_bk = ttk.Frame(self.notebook, padding=10)
         self.tab_qhns = ttk.Frame(self.notebook, padding=10)
+        self.tab_period_pay = ttk.Frame(self.notebook, padding=10)
 
-        self.notebook.add(self.tab_tms, text="  1. Kết xuất Sổ Tổng Quan TMS & Tính TCN  ")
-        self.notebook.add(self.tab_bk, text="  2. Tính Tiền Chậm Nộp theo Bảng kê  ")
-        self.notebook.add(self.tab_qhns, text="  3. Quan Hệ Ngân Sách (QHNS chuẩn tax_xml_to_excel)  ")
+        self.notebook.add(self.tab_tms, text="  1. Kết xuất TMS & Tính TCN  ")
+        self.notebook.add(self.tab_bk, text="  2. Tính TCN theo Bảng kê  ")
+        self.notebook.add(self.tab_qhns, text="  3. Quan Hệ Ngân Sách (QHNS)  ")
+        self.notebook.add(self.tab_period_pay, text="  4. Kỳ HT & Số nộp theo Kỳ PS  ")
 
         self._build_tab_tms()
         self._build_tab_bangke()
         self._build_tab_qhns()
+        self._build_tab_period_payment()
 
     # =========================================================================
     # TAB 1: KẾT XUẤT TMS & TÍNH TCN
@@ -411,6 +416,92 @@ class TmsTcnQhnsApp:
         paned.add(f_dc, weight=2)
 
     # =========================================================================
+    # TAB 4: THEO DÕI KỲ HẠCH TOÁN & SỐ ĐÃ NỘP TƯƠNG ỨNG TỪNG KỲ PHÁT SINH
+    # =========================================================================
+    def _build_tab_period_payment(self) -> None:
+        f_top = ttk.LabelFrame(
+            self.tab_period_pay,
+            text="1. Lọc theo Tiểu mục & Trạng thái nộp tiền (đồng bộ Mã CQT & khoảng năm với Tab 3 QHNS)",
+            padding=8,
+        )
+        f_top.pack(fill=tk.X, pady=(0, 6))
+
+        r1 = ttk.Frame(f_top)
+        r1.pack(fill=tk.X, pady=(0, 5))
+        ttk.Label(r1, text="Tiểu mục:").pack(side=tk.LEFT)
+        self.var_pp_tm = tk.StringVar(value="Tất cả")
+        self.cbo_pp_tm = ttk.Combobox(r1, textvariable=self.var_pp_tm, width=14, state="readonly", values=["Tất cả"])
+        self.cbo_pp_tm.pack(side=tk.LEFT, padx=(4, 14))
+        self.cbo_pp_tm.bind("<<ComboboxSelected>>", lambda _e: self.run_period_payment_preview())
+
+        ttk.Label(r1, text="Trạng thái nộp tiền:").pack(side=tk.LEFT)
+        self.var_pp_status = tk.StringVar(value="Tất cả")
+        self.cbo_pp_status = ttk.Combobox(
+            r1,
+            textvariable=self.var_pp_status,
+            width=24,
+            state="readonly",
+            values=["Tất cả", "Chưa nộp / Nộp thiếu", "Đã nộp đủ", "Nộp thừa", "Thiếu TK trên TQ"],
+        )
+        self.cbo_pp_status.pack(side=tk.LEFT, padx=(4, 14))
+        self.cbo_pp_status.bind("<<ComboboxSelected>>", lambda _e: self.run_period_payment_preview())
+
+        ttk.Button(
+            r1,
+            text="Xuất Excel Theo dõi Nộp theo Kỳ",
+            command=self.export_period_payment_excel,
+            width=28,
+        ).pack(side=tk.RIGHT)
+        ttk.Button(
+            r1,
+            text="Cập nhật đối chiếu",
+            style="Primary.TButton",
+            command=self.run_period_payment_preview,
+            width=18,
+        ).pack(side=tk.RIGHT, padx=(0, 8))
+
+        r2 = ttk.Frame(f_top)
+        r2.pack(fill=tk.X)
+        self.lbl_pp_summary = ttk.Label(
+            r2,
+            text="Chưa có dữ liệu — Hãy nạp file Sổ Tổng Quan TMS ở Tab 1 hoặc Tab 3",
+            style="Metric.TLabel",
+        )
+        self.lbl_pp_summary.pack(side=tk.LEFT)
+
+        f_tbl = ttk.LabelFrame(
+            self.tab_period_pay,
+            text="2. Bảng đối chiếu Kỳ phát sinh ↔ Kỳ hạch toán nộp tiền & Số tiền đã nộp theo từng Sắc thuế",
+            padding=6,
+        )
+        f_tbl.pack(fill=tk.BOTH, expand=True)
+
+        cols = ("tm", "st", "ky_ps", "ky_ht_ps", "hn", "ps", "ky_ht_nop", "chi_tiet_nop", "nop", "con_no", "tt")
+        self.tree_pp = ttk.Treeview(f_tbl, columns=cols, show="headings", height=15)
+        for cid, txt, w, anc in [
+            ("tm", "Tiểu mục", 68, tk.CENTER),
+            ("st", "Sắc thuế", 185, tk.W),
+            ("ky_ps", "Kỳ phát sinh", 82, tk.CENTER),
+            ("ky_ht_ps", "Kỳ HT PS", 78, tk.CENTER),
+            ("hn", "Hạn nộp", 80, tk.CENTER),
+            ("ps", "Số phát sinh", 105, tk.E),
+            ("ky_ht_nop", "Kỳ HT nộp", 90, tk.CENTER),
+            ("chi_tiet_nop", "Chi tiết ngày HT nộp tiền", 205, tk.W),
+            ("nop", "Số đã nộp kỳ", 105, tk.E),
+            ("con_no", "Còn phải nộp", 105, tk.E),
+            ("tt", "Trạng thái nộp tiền", 155, tk.CENTER),
+        ]:
+            self.tree_pp.heading(cid, text=txt)
+            self.tree_pp.column(cid, width=w, anchor=anc)
+
+        ysb = ttk.Scrollbar(f_tbl, orient=tk.VERTICAL, command=self.tree_pp.yview)
+        xsb = ttk.Scrollbar(f_tbl, orient=tk.HORIZONTAL, command=self.tree_pp.xview)
+        self.tree_pp.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
+        self.tree_pp.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        ysb.pack(side=tk.RIGHT, fill=tk.Y)
+        xsb.pack(side=tk.BOTTOM, fill=tk.X)
+
+    # =========================================================================
     # HÀM XỬ LÝ SỰ KIỆN
     # =========================================================================
     def _set_busy(self, busy: bool, msg: str) -> None:
@@ -440,7 +531,7 @@ class TmsTcnQhnsApp:
         threading.Thread(target=worker, daemon=True).start()
 
     def _sync_cqt(self, source_tab: str) -> None:
-        """Đồng bộ Mã CQT giữa Tab 1 (TMS/TCN) và Tab 3 (QHNS) để số liệu luôn nhất quán."""
+        """Đồng bộ Mã CQT giữa Tab 1 (TMS/TCN), Tab 3 (QHNS) và Tab 4 (Theo dõi nộp theo kỳ)."""
         if source_tab == "tms":
             self.var_qhns_cqt.set(self.var_tms_cqt.get())
         else:
@@ -448,6 +539,7 @@ class TmsTcnQhnsApp:
         if self.parsed_tms is not None:
             self.run_tms_calc()
             self.run_qhns_preview()
+            self.run_period_payment_preview()
 
     def _on_tms_loaded(self, parsed: ParsedTmsWorkbook) -> None:
         self.parsed_tms = parsed
@@ -469,6 +561,8 @@ class TmsTcnQhnsApp:
         tm_vals = ["Tất cả"] + parsed.tieu_muc_list
         self.cbo_tms_tm["values"] = tm_vals
         self.var_tms_tm.set("Tất cả")
+        self.cbo_pp_tm["values"] = tm_vals
+        self.var_pp_tm.set("Tất cả")
 
         # Gợi ý tự động khoảng năm QHNS
         yrs = sorted({
@@ -486,6 +580,7 @@ class TmsTcnQhnsApp:
         self._set_busy(False, f"Đã nạp thành công {len(parsed.transactions):,} giao dịch từ {os.path.basename(parsed.file_path)}")
         self.run_tms_calc()
         self.run_qhns_preview()
+        self.run_period_payment_preview()
 
     def load_ntnn_file(self) -> None:
         path = filedialog.askopenfilename(
@@ -499,6 +594,7 @@ class TmsTcnQhnsApp:
             self.var_qhns_ntnn.set(path)
             self.lbl_status.config(text=f"Đã nạp TQ_NTNN: {len(self.parsed_ntnn.transactions):,} dòng.")
             self.run_qhns_preview()
+            self.run_period_payment_preview()
         except Exception as exc:
             self._on_error(f"Lỗi đọc file TQ_NTNN:\n{exc}")
 
@@ -734,8 +830,104 @@ class TmsTcnQhnsApp:
             self.lbl_status.config(
                 text=f"Đã lên biểu QHNS giai đoạn {yrs[0]}–{yrs[-1]} | Đối chiếu DoiChieu_QHNS khớp 100%."
             )
+            self.run_period_payment_preview()
         except Exception as exc:
             self._on_error(f"Lỗi tính Quan Hệ Ngân Sách:\n{exc}")
+
+    # --- TAB 4 HANDLERS (KỲ HẠCH TOÁN & SỐ NỘP THEO KỲ PHÁT SINH) ---
+    def run_period_payment_preview(self) -> None:
+        if self.parsed_tms is None and self.parsed_ntnn is None:
+            return
+        y_from, y_to, cqt, _fm = self._parse_qhns_params()
+        tm_filter = self.var_pp_tm.get()
+        st_filter = self.var_pp_status.get()
+        try:
+            report = build_period_payment_report(
+                tq_transactions=self.parsed_tms.transactions if self.parsed_tms else [],
+                ntnn_transactions=self.parsed_ntnn.transactions if self.parsed_ntnn else None,
+                target_cqt=cqt,
+                year_from=y_from,
+                year_to=y_to,
+                tieu_muc_filter=tm_filter,
+            )
+            self.period_payment_report = report
+
+            self.tree_pp.delete(*self.tree_pp.get_children())
+            shown = 0
+            for r in report.rows:
+                st_low = r.trang_thai.lower()
+                if st_filter == "Chưa nộp / Nộp thiếu" and not ("chưa nộp" in st_low or "nộp thiếu" in st_low):
+                    continue
+                if st_filter == "Đã nộp đủ" and "đã nộp đủ" not in st_low:
+                    continue
+                if st_filter == "Nộp thừa" and "nộp thừa" not in st_low:
+                    continue
+                if st_filter == "Thiếu TK trên TQ" and "thiếu tk" not in st_low:
+                    continue
+                shown += 1
+                self.tree_pp.insert(
+                    "",
+                    tk.END,
+                    values=(
+                        r.tieu_muc,
+                        r.ten_sac_thue,
+                        r.ky_phat_sinh,
+                        r.ky_ht_phat_sinh,
+                        _fmt_date(r.han_nop),
+                        _fmt_money(r.so_phat_sinh),
+                        r.ky_ht_nop_tien,
+                        r.ngay_ht_nop_tien,
+                        _fmt_money(r.so_da_nop),
+                        _fmt_money(r.con_phai_nop),
+                        r.trang_thai,
+                    ),
+                )
+
+            self.lbl_pp_summary.config(
+                text=(
+                    f"Hiển thị: {shown}/{len(report.rows)} kỳ  |  "
+                    f"Đã nộp đủ: {report.count_paid_ok + report.count_paid_late}  |  "
+                    f"Chưa nộp/Thiếu: {report.count_unpaid_or_short}  |  "
+                    f"Nộp thừa: {report.count_overpaid}  |  "
+                    f"Thiếu TK: {report.count_missing_tk}  |  "
+                    f"Còn phải nộp ròng: {_fmt_money(report.total_con_no)} đ"
+                )
+            )
+        except Exception as exc:
+            self._on_error(f"Lỗi tổng hợp đối chiếu Kỳ phát sinh - Số nộp:\n{exc}")
+
+    def export_period_payment_excel(self) -> None:
+        if self.parsed_tms is None and self.parsed_ntnn is None:
+            messagebox.showwarning("Chưa có dữ liệu", "Vui lòng nạp file Sổ Tổng Quan TMS trước.")
+            return
+        y_from, y_to, cqt, _fm = self._parse_qhns_params()
+        mst = self.parsed_tms.mst if self.parsed_tms else (self.parsed_ntnn.mst if self.parsed_ntnn else "NNT")
+        out_path = filedialog.asksaveasfilename(
+            title="Lưu file Excel Theo dõi Kỳ phát sinh & Số đã nộp",
+            defaultextension=".xlsx",
+            initialfile=f"TheoDoi_NopTheoKy_{mst}.xlsx",
+            filetypes=[("Excel Workbook", "*.xlsx")],
+        )
+        if not out_path:
+            return
+        try:
+            res = export_full_workbook(
+                output_path=out_path,
+                parsed_tq=self.parsed_tms,
+                parsed_ntnn=self.parsed_ntnn,
+                include_period_payment=True,
+                include_raw_tq=False,
+                qhns_year_from=y_from,
+                qhns_year_to=y_to,
+                qhns_target_cqt=cqt,
+                period_payment_tm_filter=self.var_pp_tm.get(),
+            )
+            messagebox.showinfo(
+                "Thành công",
+                f"Đã kết xuất Bảng theo dõi Kỳ hạch toán & Số nộp theo kỳ:\n{out_path}\n\nSheet: {', '.join(res['sheets'])}",
+            )
+        except Exception as exc:
+            self._on_error(f"Lỗi xuất file Excel:\n{exc}")
 
     def export_qhns_excel(self) -> None:
         if self.parsed_tms is None and self.parsed_ntnn is None:
@@ -757,6 +949,7 @@ class TmsTcnQhnsApp:
                 parsed_tq=self.parsed_tms,
                 parsed_ntnn=self.parsed_ntnn,
                 include_qhns=True,
+                include_period_payment=True,
                 include_raw_tq=True,
                 qhns_year_from=y_from,
                 qhns_year_to=y_to,
@@ -801,6 +994,7 @@ class TmsTcnQhnsApp:
                 include_tms_han_nop=True,
                 include_tcn=True,
                 include_qhns=True,
+                include_period_payment=True,
                 include_raw_tq=True,
                 qhns_year_from=y_from,
                 qhns_year_to=y_to,

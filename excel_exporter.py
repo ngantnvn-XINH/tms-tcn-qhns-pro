@@ -21,6 +21,11 @@ import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from period_payment_tracker import (
+    PeriodPaymentReport,
+    build_period_payment_report,
+    write_period_payment_sheet,
+)
 from qhns_module import build_qhns_sheets_in_workbook
 from tcn_engine import TcnCalculationResult
 from tms_parser import PAYMENT_GD_CODES, ParsedTmsWorkbook, TmsTransaction
@@ -526,17 +531,20 @@ def export_full_workbook(
     include_tms_han_nop: bool = False,
     include_tcn: bool = False,
     include_qhns: bool = False,
+    include_period_payment: bool = False,
     include_raw_tq: bool = True,
     qhns_year_from: Optional[int] = None,
     qhns_year_to: Optional[int] = None,
     qhns_target_cqt: Optional[str] = "7901",
     qhns_fiscal_start_month: int = 1,
     qhns_exclude_prior_overpayment: bool = True,
+    period_payment_tm_filter: Optional[str] = None,
+    period_payment_report: Optional[PeriodPaymentReport] = None,
     mst_override: str = "",
     ten_nnt_override: str = "",
 ) -> Dict[str, Any]:
     """
-    Xuất workbook Excel linh hoạt (từng phân hệ riêng hoặc TRỌN GÓI: TMS + TCN + QHNS + DoiChieu_QHNS).
+    Xuất workbook Excel linh hoạt (từng phân hệ riêng hoặc TRỌN GÓI: TMS + TCN + QHNS + DoiChieu_QHNS + TheoDoi_NopTheoKy).
     """
     wb = openpyxl.Workbook()
     # Xóa sheet mặc định sau khi tạo các sheet thật
@@ -547,6 +555,7 @@ def export_full_workbook(
     c2_neg = parsed_tq.c2_is_negative if parsed_tq else True
 
     qhns_info: Optional[Dict[str, Any]] = None
+    pp_report: Optional[PeriodPaymentReport] = period_payment_report
 
     if include_qhns and (parsed_tq is not None or parsed_ntnn is not None):
         qhns_info = build_qhns_sheets_in_workbook(
@@ -561,6 +570,18 @@ def export_full_workbook(
             ten_nnt=ten_nnt,
             exclude_prior_overpayment=qhns_exclude_prior_overpayment,
         )
+
+    if include_period_payment and (pp_report is not None or parsed_tq is not None or parsed_ntnn is not None):
+        if pp_report is None:
+            pp_report = build_period_payment_report(
+                tq_transactions=parsed_tq.transactions if parsed_tq else [],
+                ntnn_transactions=parsed_ntnn.transactions if parsed_ntnn else None,
+                target_cqt=qhns_target_cqt,
+                year_from=qhns_year_from,
+                year_to=qhns_year_to,
+                tieu_muc_filter=period_payment_tm_filter,
+            )
+        write_period_payment_sheet(wb, pp_report, mst=mst, ten_nnt=ten_nnt)
 
     if include_tcn and tcn_result is not None:
         write_tcn_sheets(wb, tcn_result, mst=mst, ten_nnt=ten_nnt)
@@ -599,6 +620,7 @@ def export_full_workbook(
         "output_path": output_path,
         "sheets": list(wb.sheetnames),
         "qhns_info": qhns_info,
+        "period_payment_report": pp_report,
     }
 
 

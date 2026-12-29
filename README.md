@@ -30,7 +30,13 @@
 - **`DoiChieu_QHNS`:** Đối chiếu khớp tuyệt đối **0 đồng chênh lệch** với Sổ Tổng Quan TMS cho **tất cả tiểu mục** (gồm cả tiểu mục ngoài Biên bản như `1004`, `1015`, `4254`, `4268`, `4917`, `4918`, `4931`, `4944`...).
 - **`TQ_CQT_Khac`:** Tự động tách riêng giao dịch tại CQT khác CQT quản lý, bảo toàn ngoại lệ nghiệp vụ TNCN phân bổ (`PP`) và quy tắc `PP` Tháng 12/2022.
 - Hỗ trợ ghép thêm Sổ Tổng Quan Thuế Nhà Thầu (`TQ_NTNN`) và doanh nghiệp **lệch kỳ tài chính** (`Tháng đầu năm TC = 1..12`).
+- Tùy chọn linh hoạt xử lý số nộp thừa đầu kỳ (`< 0`), đảm bảo đồng nhất 100% giữa xuất gộp nhiều năm và xuất từng năm lẻ.
 - Nút **XUẤT TRỌN GÓI (TMS + TCN + QHNS)** cho phép xuất tất cả các phân hệ vào **01 file Excel duy nhất**.
+
+### 4. Tab 4 — Theo dõi Kỳ hạch toán & Số đã nộp theo từng Kỳ phát sinh (`TheoDoi_NopTheoKy`)
+- Đối chiếu trực tiếp từng cặp **(Sắc thuế / Tiểu mục × Kỳ phát sinh)**: hiển thị **Kỳ HT phát sinh (`MM/YYYY`)**, **Ngày HT phát sinh**, **Hạn nộp**, **Số phát sinh**, **Kỳ HT nộp tiền tương ứng (`MM/YYYY`)**, **Chi tiết ngày HT nộp tiền & ký hiệu GD**, **Số tiền đã nộp tương ứng kỳ**, và **Còn phải nộp / (Nộp thừa)** bằng công thức Excel sống.
+- Tự động ghép đầy đủ chứng từ nộp vào tháng 1–3 năm sau cho kỳ tháng 12 / quý 4 / quyết toán năm trước để nhận diện chính xác kỳ nào đã nộp đủ, nộp chậm bao nhiêu ngày, nộp thiếu, chưa nộp tiền, nộp thừa hay thiếu tờ khai trên Sổ TQ.
+- Tự động đính kèm sheet **`TheoDoi_NopTheoKy`** khi bấm **Xuất Excel QHNS**, **Xuất trọn gói**, hoặc xuất riêng ngay trên Tab 4.
 
 ## Hướng dẫn cài đặt & chạy
 
