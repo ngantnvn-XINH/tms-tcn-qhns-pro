@@ -268,7 +268,7 @@ class TestTmsTcnQhnsPro(unittest.TestCase):
             # TNDN đầu kỳ 2023: chỉ được 50tr (KHÔNG cộng trùng 50tr QT + 50tr C2 = 100tr!)
             self.assertEqual(ws_q["H7"].value + ws_q["I7"].value, 50_000_000)
             # GTGT đầu kỳ 2023: KHÔNG ghi nhận số nộp thừa -10tr vào Biên bản (phải = 0)
-            self.assertEqual(ws_q["H5"].value + ws_q["I5"].value, 0)
+            self.assertEqual(ws_q["C5"].value, 0)
             # TNCN phát sinh 2023: 40tr (7901) + 12tr (PP CQT khác 0101) = 52tr
             self.assertEqual(ws_q["D8"].value, 52_000_000)
             # Kiểm tra công thức sống trên Bang_tinh_TCN
@@ -307,6 +307,102 @@ class TestTmsTcnQhnsPro(unittest.TestCase):
         self.assertEqual(m["gtgt_c2_by_ht"][2023], 30_000_000)
         for row in info["reconcile_summary"]:
             self.assertEqual(row["chenh_lech"], 0)
+
+    def test_ngay_hach_toan_priority_over_ngay_chung_tu(self) -> None:
+        """Đảm bảo cột 'Ngày hạch toán' luôn được ưu tiên hơn 'Ngày chứng từ' đứng trước nó."""
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "priority_tq.xlsx")
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "TQ"
+            headers = [
+                "Cơ quan thuế", "Kỳ báo cáo", "Ngày chứng từ", "Ký hiệu giao dịch",
+                "Tiểu mục", "Tổng tiền", "Số tiền", "Ngày hạch toán",
+            ]
+            for ci, h in enumerate(headers, start=1):
+                ws.cell(1, ci, h)
+            # Chứng từ lập 31/12/2023 nhưng hạch toán 02/01/2024 -> ht_year BẮT BUỘC là 2024!
+            ws.append(["7901", "2312", datetime.date(2023, 12, 31), "C2", "1701", -99_000_000, -50_000_000, datetime.date(2024, 1, 2)])
+            wb.save(p)
+
+            parsed = parse_tms_file(p)
+            self.assertEqual(len(parsed.transactions), 1)
+            tx = parsed.transactions[0]
+            self.assertEqual(tx.ngay_ht, datetime.date(2024, 1, 2))
+            self.assertEqual(tx.ht_year, 2024)
+            self.assertEqual(tx.so_tien, -50_000_000)
+
+    def test_multi_year_vs_single_year_absolute_consistency(self) -> None:
+        """
+        Kiểm chứng BẤT BIẾN ĐỒNG NHẤT 100% giữa xuất gộp nhiều năm (2021-2024) và xuất từng năm (2021, 2022, 2023, 2024):
+        - Có nợ cũ 2021 chưa nộp ở 2022 (đến 2023 mới nộp) -> KHÔNG mất nợ đầu kỳ 2022!
+        - Có quyết định QD / mã P1 / mã nộp C1 trong năm 2022 & 2023 -> KHÔNG đẩy ngược về đầu kỳ 2021!
+        - Có GTGT vãng lai (1705), NTNN nội tuyến (1704, 1056), nộp thừa TNCN 2021 (-15tr).
+        """
+        txs = [
+            # 2021: GTGT phát sinh 100tr, nộp 60tr -> còn nợ 40tr (đến 2023 mới nộp, năm 2022 không nộp gì cho kỳ này)
+            TmsTransaction(1, cqt="7901", tieu_muc="1701", giao_dich="TK", ky_thue="2112", ky_year=2021, so_tien=100_000_000, ngay_ht=datetime.date(2022, 1, 18), ht_year=2022),
+            TmsTransaction(2, cqt="7901", tieu_muc="1701", giao_dich="C2", ky_thue="2112", ky_year=2021, so_tien=-60_000_000, ngay_ht=datetime.date(2021, 12, 28), ht_year=2021),
+            TmsTransaction(3, cqt="7901", tieu_muc="1701", giao_dich="C2", ky_thue="2112", ky_year=2021, so_tien=-40_000_000, ngay_ht=datetime.date(2023, 2, 15), ht_year=2023),
+            # 2022: GTGT có thêm QD truy thu 25tr (không được rò rỉ ngược về 2021!) và nộp bằng C1 25tr
+            TmsTransaction(4, cqt="7901", tieu_muc="1701", giao_dich="QD", ky_thue="2206", ky_year=2022, so_tien=25_000_000, ngay_ht=datetime.date(2022, 8, 1), ht_year=2022),
+            TmsTransaction(5, cqt="7901", tieu_muc="1701", giao_dich="C1", ky_thue="2206", ky_year=2022, so_tien=-25_000_000, ngay_ht=datetime.date(2022, 8, 5), ht_year=2022),
+            # 2021: TNCN nộp thừa -15tr
+            TmsTransaction(6, cqt="7901", tieu_muc="1001", giao_dich="TK", ky_thue="2112", ky_year=2021, so_tien=10_000_000, ngay_ht=datetime.date(2022, 1, 15), ht_year=2022),
+            TmsTransaction(7, cqt="7901", tieu_muc="1001", giao_dich="C2", ky_thue="2112", ky_year=2021, so_tien=-25_000_000, ngay_ht=datetime.date(2021, 12, 29), ht_year=2021),
+            # 2023: GTGT vãng lai 1705 & NTNN nội tuyến 1704 / 1056
+            TmsTransaction(8, cqt="7901", tieu_muc="1705", giao_dich="TK", ky_thue="2305", ky_year=2023, so_tien=12_000_000, ngay_ht=datetime.date(2023, 6, 15), ht_year=2023),
+            TmsTransaction(9, cqt="7901", tieu_muc="1705", giao_dich="C2", ky_thue="2305", ky_year=2023, so_tien=-12_000_000, ngay_ht=datetime.date(2023, 6, 18), ht_year=2023),
+            TmsTransaction(10, cqt="7901", tieu_muc="1704", giao_dich="TK", ky_thue="2309", ky_year=2023, so_tien=18_000_000, ngay_ht=datetime.date(2023, 10, 15), ht_year=2023),
+            TmsTransaction(11, cqt="7901", tieu_muc="1056", giao_dich="TK", ky_thue="2309", ky_year=2023, so_tien=22_000_000, ngay_ht=datetime.date(2023, 10, 15), ht_year=2023),
+            TmsTransaction(12, cqt="7901", tieu_muc="1056", giao_dich="C2", ky_thue="2309", ky_year=2023, so_tien=-20_000_000, ngay_ht=datetime.date(2023, 10, 18), ht_year=2023),
+            # 2024: TNDN P1 + C3
+            TmsTransaction(13, cqt="7901", tieu_muc="1052", giao_dich="P1", ky_thue="24CN", ky_year=2024, so_tien=90_000_000, ngay_ht=datetime.date(2024, 12, 31), ht_year=2024),
+            TmsTransaction(14, cqt="7901", tieu_muc="1052", giao_dich="C3", ky_thue="24CN", ky_year=2024, so_tien=-70_000_000, ngay_ht=datetime.date(2024, 12, 31), ht_year=2024),
+        ]
+
+        # 1) Chế độ đồng nhất tuyệt đối (exclude_prior_overpayment=False): MỌI ô trên QHNS & DoiChieu_QHNS khớp 100%
+        wb_multi = openpyxl.Workbook()
+        info_multi = build_qhns_sheets_in_workbook(
+            wb_multi, txs, year_from=2021, year_to=2024, target_cqt="7901", exclude_prior_overpayment=False
+        )
+        multi_qhns_map = {(r["nam"], r["chi_tieu"]): r for r in info_multi["preview_rows"]}
+
+        for y in (2021, 2022, 2023, 2024):
+            wb_s = openpyxl.Workbook()
+            info_s = build_qhns_sheets_in_workbook(
+                wb_s, txs, year_from=y, year_to=y, target_cqt="7901", exclude_prior_overpayment=False
+            )
+            # Khớp 0đ trên DoiChieu_QHNS
+            for rec in info_s["reconcile_summary"]:
+                self.assertEqual(rec["chenh_lech"], 0, f"Lệch 0đ ở năm {y}: {rec}")
+            # Khớp 100% từng dòng QHNS với bảng gộp 2021-2024
+            for r in info_s["preview_rows"]:
+                self.assertEqual(r, multi_qhns_map[(y, r["chi_tieu"])], f"Lệch QHNS năm {y}: {r}")
+            # Khớp 100% Bảng 2 DoiChieu_QHNS với bảng gộp 2021-2024
+            for (yy, tm_k), vals in info_s["b2_by_year"].items():
+                self.assertEqual(vals, info_multi["b2_by_year"][(yy, tm_k)], f"Lệch Bảng 2 năm {yy} TM {tm_k}")
+
+        # 2) Chế độ chuẩn Biên bản (exclude_prior_overpayment=True):
+        #    - Nợ dương 40tr GTGT từ 2021 chuyển sang 2022 PHẢI giữ nguyên = 40tr dù xuất 2022-2022 hay 2022-2024!
+        wb_bb_22 = openpyxl.Workbook()
+        info_bb_22 = build_qhns_sheets_in_workbook(
+            wb_bb_22, txs, year_from=2022, year_to=2022, target_cqt="7901", exclude_prior_overpayment=True
+        )
+        wb_bb_22_24 = openpyxl.Workbook()
+        info_bb_22_24 = build_qhns_sheets_in_workbook(
+            wb_bb_22_24, txs, year_from=2022, year_to=2024, target_cqt="7901", exclude_prior_overpayment=True
+        )
+        gtgt_22_single = next(r for r in info_bb_22["preview_rows"] if r["nam"] == 2022 and r["chi_tieu"] == "1. Thuế GTGT")
+        gtgt_22_multi = next(r for r in info_bb_22_24["preview_rows"] if r["nam"] == 2022 and r["chi_tieu"] == "1. Thuế GTGT")
+        self.assertEqual(gtgt_22_single["dk"], 40_000_000)
+        self.assertEqual(gtgt_22_single, gtgt_22_multi)
+
+        # 3) Đồng nhất Tab 1 vs Tab 3: Tổng (Phát sinh - Đã nộp) trên Tab 1 == Tổng dư cuối thực tế Sổ TQ trên Tab 3
+        cleaned_tab1 = clean_tms_transactions(txs, cqt_filter="7901", remove_hc_pairs=True)
+        tab1_net_total = round(sum(t.so_tien for t in cleaned_tab1))
+        tab3_tq_total = sum(r["du_tq"] for r in info_multi["reconcile_summary"])
+        self.assertEqual(tab1_net_total, tab3_tq_total)
 
 
 if __name__ == "__main__":

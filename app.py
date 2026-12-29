@@ -173,6 +173,7 @@ class TmsTcnQhnsApp:
         self.var_tms_cqt = tk.StringVar(value="Tất cả")
         self.cbo_tms_cqt = ttk.Combobox(row2, textvariable=self.var_tms_cqt, width=12, state="readonly", values=["Tất cả"])
         self.cbo_tms_cqt.pack(side=tk.LEFT, padx=(4, 14))
+        self.cbo_tms_cqt.bind("<<ComboboxSelected>>", lambda _e: self._sync_cqt("tms"))
 
         ttk.Label(row2, text="Tiểu mục:").pack(side=tk.LEFT)
         self.var_tms_tm = tk.StringVar(value="Tất cả")
@@ -335,11 +336,12 @@ class TmsTcnQhnsApp:
         f_opt.pack(fill=tk.X, pady=(0, 6))
 
         r_opt = ttk.Frame(f_opt)
-        r_opt.pack(fill=tk.X)
+        r_opt.pack(fill=tk.X, pady=(0, 5))
         ttk.Label(r_opt, text="Mã CQT quản lý:").pack(side=tk.LEFT)
         self.var_qhns_cqt = tk.StringVar(value="Tất cả")
         self.cbo_qhns_cqt = ttk.Combobox(r_opt, textvariable=self.var_qhns_cqt, width=12, values=["Tất cả", "7901"])
         self.cbo_qhns_cqt.pack(side=tk.LEFT, padx=(4, 14))
+        self.cbo_qhns_cqt.bind("<<ComboboxSelected>>", lambda _e: self._sync_cqt("qhns"))
 
         ttk.Label(r_opt, text="Từ năm:").pack(side=tk.LEFT)
         self.var_qhns_yfrom = tk.StringVar(value="")
@@ -355,6 +357,16 @@ class TmsTcnQhnsApp:
 
         ttk.Button(r_opt, text="Xuất Excel QHNS", command=self.export_qhns_excel, width=18).pack(side=tk.RIGHT)
         ttk.Button(r_opt, text="Tính & Xem trước QHNS", style="Primary.TButton", command=self.run_qhns_preview, width=22).pack(side=tk.RIGHT, padx=(0, 8))
+
+        r_opt2 = ttk.Frame(f_opt)
+        r_opt2.pack(fill=tk.X)
+        self.var_qhns_excl_overpay = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            r_opt2,
+            text="Không ghi nhận nộp thừa kỳ trước (<0) vào năm đầu Biên bản QHNS (chuẩn tax_xml_to_excel; bỏ tích để khớp 100% số âm khi xuất từng năm)",
+            variable=self.var_qhns_excl_overpay,
+            command=self.run_qhns_preview,
+        ).pack(side=tk.LEFT)
 
         # Chia 2 bảng xem trước: Biểu QHNS Biên bản (trên) & Đối chiếu 0 đồng (dưới)
         paned = ttk.PanedWindow(self.tab_qhns, orient=tk.VERTICAL)
@@ -427,6 +439,16 @@ class TmsTcnQhnsApp:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _sync_cqt(self, source_tab: str) -> None:
+        """Đồng bộ Mã CQT giữa Tab 1 (TMS/TCN) và Tab 3 (QHNS) để số liệu luôn nhất quán."""
+        if source_tab == "tms":
+            self.var_qhns_cqt.set(self.var_tms_cqt.get())
+        else:
+            self.var_tms_cqt.set(self.var_qhns_cqt.get())
+        if self.parsed_tms is not None:
+            self.run_tms_calc()
+            self.run_qhns_preview()
+
     def _on_tms_loaded(self, parsed: ParsedTmsWorkbook) -> None:
         self.parsed_tms = parsed
         self.var_tms_path.set(parsed.file_path)
@@ -436,14 +458,13 @@ class TmsTcnQhnsApp:
         self.cbo_tms_cqt["values"] = cqt_vals
         self.cbo_qhns_cqt["values"] = cqt_vals
         if len(parsed.cqt_list) == 1:
-            self.var_tms_cqt.set(parsed.cqt_list[0])
-            self.var_qhns_cqt.set(parsed.cqt_list[0])
+            default_cqt = parsed.cqt_list[0]
         elif "7901" in parsed.cqt_list:
-            self.var_tms_cqt.set("Tất cả")
-            self.var_qhns_cqt.set("7901")
+            default_cqt = "7901"
         else:
-            self.var_tms_cqt.set("Tất cả")
-            self.var_qhns_cqt.set("Tất cả")
+            default_cqt = "Tất cả"
+        self.var_tms_cqt.set(default_cqt)
+        self.var_qhns_cqt.set(default_cqt)
 
         tm_vals = ["Tất cả"] + parsed.tieu_muc_list
         self.cbo_tms_tm["values"] = tm_vals
@@ -676,6 +697,7 @@ class TmsTcnQhnsApp:
                 fiscal_start_month=fm,
                 mst=self.parsed_tms.mst if self.parsed_tms else "",
                 ten_nnt=self.parsed_tms.ten_nnt if self.parsed_tms else "",
+                exclude_prior_overpayment=self.var_qhns_excl_overpay.get(),
             )
             self.qhns_last_info = info
 
@@ -740,6 +762,7 @@ class TmsTcnQhnsApp:
                 qhns_year_to=y_to,
                 qhns_target_cqt=cqt,
                 qhns_fiscal_start_month=fm,
+                qhns_exclude_prior_overpayment=self.var_qhns_excl_overpay.get(),
             )
             messagebox.showinfo(
                 "Thành công",
@@ -753,7 +776,9 @@ class TmsTcnQhnsApp:
         if self.parsed_tms is None and self.parsed_ntnn is None:
             messagebox.showwarning("Chưa có dữ liệu", "Vui lòng nạp file Sổ Tổng Quan TMS trước khi xuất trọn gói.")
             return
-        if self.parsed_tms is not None and (not self.cleaned_tms_txs or self.tms_tcn_result is None):
+        # Đảm bảo Tab 1 và Tab 3 luôn dùng chung 1 Mã CQT khi xuất trọn gói
+        self.var_tms_cqt.set(self.var_qhns_cqt.get())
+        if self.parsed_tms is not None:
             self.run_tms_calc()
         y_from, y_to, cqt, fm = self._parse_qhns_params()
         mst = self.parsed_tms.mst if self.parsed_tms else "NNT"
@@ -781,6 +806,7 @@ class TmsTcnQhnsApp:
                 qhns_year_to=y_to,
                 qhns_target_cqt=cqt,
                 qhns_fiscal_start_month=fm,
+                qhns_exclude_prior_overpayment=self.var_qhns_excl_overpay.get(),
             )
             messagebox.showinfo(
                 "Xuất trọn gói thành công",

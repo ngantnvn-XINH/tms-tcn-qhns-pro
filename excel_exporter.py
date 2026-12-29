@@ -531,6 +531,7 @@ def export_full_workbook(
     qhns_year_to: Optional[int] = None,
     qhns_target_cqt: Optional[str] = "7901",
     qhns_fiscal_start_month: int = 1,
+    qhns_exclude_prior_overpayment: bool = True,
     mst_override: str = "",
     ten_nnt_override: str = "",
 ) -> Dict[str, Any]:
@@ -558,6 +559,7 @@ def export_full_workbook(
             fiscal_start_month=qhns_fiscal_start_month,
             mst=mst,
             ten_nnt=ten_nnt,
+            exclude_prior_overpayment=qhns_exclude_prior_overpayment,
         )
 
     if include_tcn and tcn_result is not None:

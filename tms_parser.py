@@ -400,30 +400,31 @@ def _extract_metadata_above_header(rows: List[List[Any]], header_idx: int) -> Tu
 def _detect_tms_columns(rows: List[List[Any]]) -> Tuple[int, Dict[str, int]]:
     """
     Tự động nhận diện dòng tiêu đề (0-based) và map cột (0-based) cho Sổ Tổng Quan TMS.
+    Quét 2 vòng ưu tiên để tuyệt đối không nhận nhầm:
+      - Ưu tiên tuyệt đối 'Ngày hạch toán' trước 'Ngày chứng từ' / 'Ngày nộp' / 'Ngày giao dịch'
+      - Ưu tiên tuyệt đối 'Số tiền' nguyên bản trước 'Tổng tiền' / 'Số phát sinh'
     """
     scan_limit = min(len(rows), 25)
     for r_idx in range(scan_limit):
         row = rows[r_idx]
+        norm_headers = [_strip_accents(_norm_text(raw_h)) for raw_h in row[:30]]
         col_map: Dict[str, int] = {}
-        for c_idx, raw_h in enumerate(row[:30]):
-            h_uni = _norm_text(raw_h)
-            h = _strip_accents(h_uni)
+
+        # Vòng 1: Khớp chính xác ưu tiên cao
+        for c_idx, h in enumerate(norm_headers):
             if not h:
                 continue
             if any(k in h for k in ("co quan thue", "ma cqt")) or h == "cqt":
                 col_map.setdefault("cqt", c_idx)
             elif h in ("mst", "ma so thue") or "ma so thue" in h:
                 col_map.setdefault("mst", c_idx)
-            elif any(k in h for k in ("so he thong", "so chung tu", "so hieu")):
-                if "bu tru" in h:
-                    col_map.setdefault("so_ct_bu_tru", c_idx)
-                else:
-                    col_map.setdefault("so_he_thong", c_idx)
             elif "bu tru" in h and "so" in h:
                 col_map.setdefault("so_ct_bu_tru", c_idx)
-            elif any(k in h for k in ("ky bao cao", "ky tinh thue")) or h in ("ky thue", "ky"):
+            elif any(k in h for k in ("so he thong", "so chung tu", "so hieu")):
+                col_map.setdefault("so_he_thong", c_idx)
+            elif any(k in h for k in ("ky bao cao", "ky tinh thue")) or h == "ky thue":
                 col_map.setdefault("ky", c_idx)
-            elif any(k in h for k in ("ky hieu giao dich", "loai giao dich", "loai gd", "ma giao dich")) or h in ("ky hieu", "giao dich"):
+            elif any(k in h for k in ("ky hieu giao dich", "loai giao dich", "loai gd", "ma giao dich")):
                 col_map.setdefault("gd", c_idx)
             elif "tieu muc" in h or h == "tm":
                 col_map.setdefault("tm", c_idx)
@@ -431,14 +432,30 @@ def _detect_tms_columns(rows: List[List[Any]]) -> Tuple[int, Dict[str, int]]:
                 col_map.setdefault("mo_ta", c_idx)
             elif "han nop" in h:
                 col_map.setdefault("han_nop", c_idx)
-            elif any(k in h for k in ("ngay hach toan", "ngay ht", "ngay nop", "ngay giao dich", "ngay chung tu")):
+            elif "ngay hach toan" in h or h == "ngay ht":
                 col_map.setdefault("ngay_ht", c_idx)
             elif h in ("no/co", "no co", "loai no co"):
                 col_map.setdefault("no_co", c_idx)
-            elif h in ("so tien", "so tien phat sinh", "so phat sinh") or ("so tien" in h and "tong" not in h and "con" not in h and "cham" not in h):
+            elif h == "so tien":
                 col_map.setdefault("so_tien", c_idx)
             elif "tong tien" in h or h == "tong so tien":
                 col_map.setdefault("tong_tien", c_idx)
+
+        # Vòng 2: Fallback mềm nếu file không có tên cột chuẩn vòng 1
+        for c_idx, h in enumerate(norm_headers):
+            if not h:
+                continue
+            if "ky" not in col_map and h == "ky":
+                col_map["ky"] = c_idx
+            elif "gd" not in col_map and h in ("ky hieu", "giao dich"):
+                col_map["gd"] = c_idx
+            elif "ngay_ht" not in col_map and any(k in h for k in ("ngay giao dich", "ngay nop", "ngay chung tu")):
+                col_map["ngay_ht"] = c_idx
+            elif "so_tien" not in col_map and (
+                h in ("so tien phat sinh", "so phat sinh")
+                or ("so tien" in h and "tong" not in h and "con" not in h and "cham" not in h)
+            ):
+                col_map["so_tien"] = c_idx
 
         if "so_tien" not in col_map and "tong_tien" in col_map:
             col_map["so_tien"] = col_map["tong_tien"]
@@ -778,11 +795,13 @@ def clean_tms_transactions(
     norm_cqt = normalize_cqt(cqt_filter) if cqt_filter and cqt_filter != "Tất cả" else ""
     norm_tm = normalize_tieu_muc(tieu_muc_filter) if tieu_muc_filter and tieu_muc_filter != "Tất cả" else ""
 
+    existing_so_ht = {tx.so_he_thong.strip() for tx in transactions if tx.so_he_thong and tx.giao_dich != "HC"}
     cancelled_refs = set()
     if remove_hc_pairs:
         for tx in transactions:
-            if tx.giao_dich == "HC" and tx.so_chung_tu_bu_tru:
-                cancelled_refs.add(tx.so_chung_tu_bu_tru.strip())
+            ref = tx.so_chung_tu_bu_tru.strip()
+            if tx.giao_dich == "HC" and ref and ref in existing_so_ht:
+                cancelled_refs.add(ref)
 
     out: List[TmsTransaction] = []
     for tx in transactions:
